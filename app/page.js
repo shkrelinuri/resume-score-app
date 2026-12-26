@@ -144,10 +144,6 @@ export default function Home() {
           <p className="sub">
             Get a fast, honest read on the four signals recruiters and ATS systems look for first.
           </p>
-          <div className="proof-row">
-            <div className="proof-avatars"><span>JR</span><span>MK</span><span>AL</span></div>
-            <p><strong>2,400+ resumes</strong><br />reviewed this month</p>
-          </div>
         </div>
         <div className="hero-aside">
           <div className="signal-card">
