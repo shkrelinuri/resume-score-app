@@ -2,6 +2,8 @@
 
 A resume scoring app: free instant score, paid full breakdown unlocked via a Gumroad license key.
 
+![Uploading a resume](docs/upload.webp)
+
 ## Setup
 
 1. Install dependencies:
