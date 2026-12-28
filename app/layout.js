@@ -1,8 +1,8 @@
 import "./globals.css";
 
 export const metadata = {
-  title: "Hireability. | Resume clarity, measured",
-  description: "Get a fast, honest read on the resume signals recruiters look for first.",
+  title: "Resume Score: a free resume check | Hireability",
+  description: "Upload a resume and get a score out of 100, with what to fix first. The file stays in your browser.",
 };
 
 export default function RootLayout({ children }) {

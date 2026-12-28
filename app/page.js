@@ -1,71 +1,97 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Report } from "../components/Report.js";
+import { BUY, DEMO } from "../lib/demo.js";
+import { SAMPLE } from "../lib/sample.js";
+import { freePart, scoreResume } from "../lib/score.js";
+
+const PASTE = { name: "Pasted text", text: "", pages: null, columns: null };
 
 export default function Home() {
-  const [file, setFile] = useState(null);
+  // What is scored: a file that was read, the sample, or pasted text.
+  const [source, setSource] = useState(null);
+  const [pasting, setPasting] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [over, setOver] = useState(false);
   const [targetRole, setTargetRole] = useState("");
   const [jobDescription, setJobDescription] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+  const [scored, setScored] = useState(null);
+  const [before, setBefore] = useState(null);
 
   const [licenseKey, setLicenseKey] = useState("");
   const [verifying, setVerifying] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   const [licenseError, setLicenseError] = useState("");
   const resultsRef = useRef(null);
+  const latest = useRef(0);
 
   useEffect(() => {
-    if (result) {
-      resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    if (!result) return;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    resultsRef.current?.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "start" });
   }, [result]);
+
+  async function takeFile(file) {
+    if (!file) return;
+    const turn = ++latest.current;
+    setError("");
+    setSource(null);
+    setPasting(false);
+    setReading(true);
+    try {
+      const { readResume } = await import("../lib/read.js");
+      const read = await readResume(file);
+      if (!read.text) throw new Error("No text found in this file. It is probably a scan or a picture, and a company's software can't read it either. Export it from Word or Google Docs instead.");
+      if (turn === latest.current) setSource({ ...read, name: file.name });
+    } catch (err) {
+      if (turn === latest.current) setError(err.message);
+    } finally {
+      if (turn === latest.current) setReading(false);
+    }
+  }
+
+  function takeSample() {
+    latest.current += 1;
+    setReading(false);
+    setPasting(false);
+    setError("");
+    setSource({ name: SAMPLE.name, text: SAMPLE.text, pages: 1, columns: 1 });
+    setTargetRole(SAMPLE.role);
+    setJobDescription(SAMPLE.job);
+  }
+
+  /** Scores in the browser in the demo, and on the server otherwise. */
+  async function score(from, key = "") {
+    const input = { text: from.text, pages: from.pages, columns: from.columns, role: targetRole.trim(), job: jobDescription };
+    if (DEMO) {
+      const report = scoreResume(input);
+      return key ? report : freePart(report);
+    }
+    const res = await fetch("/api/score", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...input, licenseKey: key }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "The score didn't come through. Please try again.");
+    return data;
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
-    if (!file) {
-      setError("Please choose a resume file first.");
+    if (reading) return;
+    if (!source?.text.trim()) {
+      setError(pasting ? "Paste the text of your resume first." : "Please choose a resume file first.");
       return;
     }
     setError("");
+    setLicenseError("");
     setLoading(true);
-    setResult(null);
-    setUnlocked(false);
-
-    if (process.env.NEXT_PUBLIC_DEMO_MODE === "true") {
-      setResult({
-        overallScore: 54,
-        verdict: "Promising, but not interview-ready",
-        summary: "The structure is usable, but the resume is not proving enough impact yet. Stronger metrics, sharper bullets, and closer keyword alignment would materially improve it.",
-        categories: [
-          { name: "ATS Compatibility", score: 68 },
-          { name: "Quantified Impact", score: 42 },
-          { name: "Clarity", score: 61 },
-          { name: "Keyword Match", score: targetRole ? 58 : 49 },
-        ],
-      });
-      setLoading(false);
-      return;
-    }
-
     try {
-      const formData = new FormData();
-      formData.append("resume", file);
-      formData.append("targetRole", targetRole);
-      formData.append("jobDescription", jobDescription);
-
-      const res = await fetch("/api/score", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || `Scoring failed with status ${res.status}.`);
-      }
-
-      const data = await res.json();
+      // Whoever opened the full report keeps it for the next scans.
+      const data = await score(source, unlocked ? licenseKey || "demo" : "");
+      setBefore(null);
+      setScored(source);
       setResult(data);
     } catch (err) {
       setError(err.message);
@@ -74,58 +100,53 @@ export default function Home() {
     }
   }
 
+  async function scoreAgain(text) {
+    setLoading(true);
+    setLicenseError("");
+    const next = { ...scored, text };
+    try {
+      const data = await score(next, licenseKey || "demo");
+      setBefore(result.overallScore);
+      setScored(next);
+      setResult(data);
+    } catch (err) {
+      setLicenseError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   function resetScan() {
-    setFile(null);
+    latest.current += 1;
+    setSource(null);
+    setPasting(false);
+    setReading(false);
     setTargetRole("");
     setJobDescription("");
     setResult(null);
+    setScored(null);
+    setBefore(null);
     setError("");
-    setUnlocked(false);
-    setLicenseKey("");
+    setLicenseError("");
+    window.scrollTo({ top: 0 });
   }
 
-  async function handleVerifyLicense(e) {
-    e.preventDefault();
+  async function openReport(e) {
+    e?.preventDefault();
     setLicenseError("");
     setVerifying(true);
     try {
-      const res = await fetch("/api/verify-license", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ licenseKey }),
-      });
-      const data = await res.json();
-      if (data.valid) {
-        if (!file) {
-          throw new Error("Please run a score before unlocking the report.");
-        }
-
-        const formData = new FormData();
-        formData.append("resume", file);
-        formData.append("targetRole", targetRole);
-        formData.append("jobDescription", jobDescription);
-        formData.append("licenseKey", licenseKey);
-
-        const reportRes = await fetch("/api/score", {
-          method: "POST",
-          body: formData,
-        });
-        const reportData = await reportRes.json().catch(() => ({}));
-        if (!reportRes.ok) {
-          throw new Error(reportData.error || "Could not unlock the full report.");
-        }
-
-        setResult(reportData);
-        setUnlocked(true);
-      } else {
-        setLicenseError("That license key didn't verify. Double check it and try again.");
-      }
+      setResult(await score(scored, DEMO ? "demo" : licenseKey.trim()));
+      setUnlocked(true);
     } catch (err) {
-      setLicenseError(err.message || "Couldn't verify right now — please try again.");
+      setLicenseError(err.message);
     } finally {
       setVerifying(false);
     }
   }
+
+  const words = source?.text.trim() ? source.text.trim().split(/\s+/).length : 0;
+  const full = unlocked && Boolean(result?.suggestions);
 
   return (
     <main className="site-shell">
@@ -164,19 +185,36 @@ export default function Home() {
             <div><p className="section-kicker">01 / START HERE</p><h2>Bring your resume.</h2></div>
             <span className="free-badge">Free score</span>
           </div>
-          <p className="card-intro">One PDF. About 30 seconds. No account or email required.</p>
+          <p className="card-intro">A PDF or Word file. A few seconds. No account or email required.</p>
 
-          <label className={`dropzone ${file ? "has-file" : ""}`} htmlFor="resume-file">
-            <input id="resume-file" type="file" accept="application/pdf" onChange={(e) => setFile(e.target.files[0])} />
-            <span className="upload-icon">↑</span>
-            <span className="drop-title">{file ? file.name : "Drop your PDF here"}</span>
-            <span className="drop-helper">{file ? `${(file.size / 1024 / 1024).toFixed(2)} MB selected` : "or click to browse · PDF only"}</span>
-          </label>
+          {pasting ? (
+            <>
+              <label className="field-label first" htmlFor="resume-text">Your resume as text</label>
+              <textarea id="resume-text" className="job-description" rows="8" placeholder="Paste everything, from your name to your skills..." value={source?.text || ""} onChange={(e) => setSource({ ...PASTE, text: e.target.value })} />
+            </>
+          ) : (
+            <label
+              className={`dropzone ${source || over ? "has-file" : ""}`}
+              htmlFor="resume-file"
+              onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+              onDragLeave={() => setOver(false)}
+              onDrop={(e) => { e.preventDefault(); setOver(false); takeFile(e.dataTransfer.files[0]); }}
+            >
+              <input id="resume-file" type="file" accept=".pdf,.docx,.txt,application/pdf" onChange={(e) => { takeFile(e.target.files[0]); e.target.value = ""; }} />
+              <span className="upload-icon">↑</span>
+              <span className="drop-title">{reading ? "Reading your file..." : source ? source.name : "Drop your resume here"}</span>
+              <span className="drop-helper" aria-live="polite">{source ? `${words} words${source.pages ? ` on ${source.pages} ${source.pages === 1 ? "page" : "pages"}` : ""}, ready to score` : "or click to browse · PDF or Word"}</span>
+            </label>
+          )}
+          <div className="role-suggestions">
+            <button className="suggestion-chip" type="button" onClick={takeSample}>Try a sample resume</button>
+            <button className="suggestion-chip" type="button" onClick={() => { latest.current += 1; setReading(false); setError(""); setPasting(!pasting); setSource(null); }}>{pasting ? "Upload a file instead" : "Paste text instead"}</button>
+          </div>
 
           <label className="field-label" htmlFor="target-role">What role are you targeting? <span>Optional</span></label>
           <input id="target-role" type="text" placeholder="e.g. Product Marketing Manager" value={targetRole} onChange={(e) => setTargetRole(e.target.value)} />
           <div className="role-suggestions" aria-label="Suggested roles">
-            {['Product Manager', 'Software Engineer', 'Marketing Manager'].map((role) => (
+            {["Product Manager", "Software Engineer", "Marketing Manager"].map((role) => (
               <button className="suggestion-chip" type="button" key={role} onClick={() => setTargetRole(role)}>{role}</button>
             ))}
           </div>
@@ -184,11 +222,11 @@ export default function Home() {
           <label className="field-label" htmlFor="job-description">Paste the job description <span>Optional, improves keyword match</span></label>
           <textarea id="job-description" className="job-description" rows="4" placeholder="Paste the listing here for a more targeted comparison..." value={jobDescription} onChange={(e) => setJobDescription(e.target.value)} />
 
-          <button className="primary-button" type="submit" disabled={loading}>
+          <button className="primary-button" type="submit" disabled={loading || reading}>
             <span>{loading ? "Reading your resume..." : "Get my free score"}</span><span className="button-arrow">→</span>
           </button>
           {error && <div className="error" role="alert">{error}</div>}
-          <p className="privacy-note"><span>✦</span> Your resume is processed privately and never published.</p>
+          <p className="privacy-note"><span>✦</span> {DEMO ? "Your resume is read in your browser. It is never uploaded or kept." : "Only the text is sent to be scored. It is never kept or published."}</p>
         </form>
 
         <aside className="side-panel">
@@ -205,7 +243,7 @@ export default function Home() {
 
       {result && (
         <section ref={resultsRef} className="results-section" aria-live="polite">
-          <div className="results-header"><div><p className="section-kicker">YOUR READOUT</p><h2>The first impression, quantified.</h2></div><div className="result-actions"><span className="result-role">{targetRole || "General application"}</span><button className="reset-button" type="button" onClick={resetScan}>New scan <span>↗</span></button></div></div>
+          <div className="results-header"><div><p className="section-kicker">YOUR READOUT</p><h2>The first impression, quantified.</h2></div><div className="result-actions"><span className="result-role">{targetRole || "General application"}</span>{full && <button className="reset-button" type="button" onClick={() => window.print()}>Print or save as PDF</button>}<button className="reset-button" type="button" onClick={resetScan}>New scan <span>↗</span></button></div></div>
           <div className="result-grid">
             <div className="card score-card">
               <div className="score-row">
@@ -220,47 +258,45 @@ export default function Home() {
                 <div className="inner">{result.overallScore}</div>
               </div>
               </div>
-              <div className="score-meta"><span>OVERALL SCORE</span><strong>{result.overallScore}<small>/100</small></strong><p>{result.verdict}</p></div>
-              <p className="ai-summary">{result.summary || "Your resume has been reviewed across structure, impact, clarity, and relevance."}</p>
+              <div className="score-meta"><span>OVERALL SCORE</span><strong>{result.overallScore}<small>/100</small></strong><p>{result.verdict}</p>{before !== null && <p className="change">{result.overallScore === before ? "Same as before" : `${result.overallScore > before ? "+" : "−"}${Math.abs(result.overallScore - before)} since the last text`}</p>}</div>
+              <p className="ai-summary">{result.summary}</p>
             </div>
 
-            <div className={`card breakdown-card ${unlocked ? "" : "locked"}`}>
+            <div className={`card breakdown-card ${full ? "" : "locked"}`} aria-hidden={full ? undefined : true}>
               <div className="breakdown-heading"><h3>Signal breakdown</h3><span>Score / 100</span></div>
-              {result.categories.map((c) => (
-                <div className="cat" key={c.name}><div className="cat-label"><span>{c.name}</span><span>{c.score}</span></div><div className="progress-track"><div className="progress-bar" style={{ width: `${c.score}%` }} /></div></div>
+              {result.categories.map((c, index) => (
+                <div className="cat" key={c.name}>
+                  <div className="cat-label"><span>{c.name}</span><span>{!full ? "00" : c.score ?? "Not scored"}</span></div>
+                  <div className="progress-track"><div className="progress-bar" style={{ width: `${full ? c.score ?? 0 : [70, 45, 60, 50][index]}%` }} /></div>
+                  {full && (c.checks.length > 0
+                    ? <details className="checks"><summary>{c.checks.filter(({ ok }) => ok).length} of {c.checks.length} checks passed</summary><ul>{c.checks.map(({ label, ok }) => <li key={label} className={ok ? "" : "missed"}><span aria-hidden="true">{ok ? "✓" : "✕"}</span><span className="hidden-label">{ok ? "Passed:" : "To fix:"}</span> {label}</li>)}</ul></details>
+                    : <p className="report-note">Add a role or a job description above to score this.</p>)}
+                </div>
               ))}
             </div>
           </div>
 
-          {!unlocked && (
+          {!full && (
             <div className="card unlock-box">
-              <div><p className="section-kicker">TAKE THE NEXT STEP</p><h3>Turn the score into an interview.</h3><p className="muted">Unlock rewrite suggestions, keyword gaps, and the complete report for $10.</p></div>
+              <div><p className="section-kicker">TAKE THE NEXT STEP</p><h3>Turn the score into an interview.</h3><p className="muted">{DEMO ? "The full report has the four scores, what to fix first, missing keywords and every line checked. It would cost $10. In this demo it is free." : "Unlock what to fix first, keyword gaps, and the complete report for $10."}</p></div>
               <div className="unlock-action">
-              <a
-                className="btn-link"
-                href="https://gumroad.com/l/YOUR_PRODUCT_PERMALINK"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Buy full report <span>→</span>
-              </a>
-
-              <form onSubmit={handleVerifyLicense}>
-                <input
-                  type="text"
-                  placeholder="Paste your license key"
-                  value={licenseKey}
-                  onChange={(e) => setLicenseKey(e.target.value)}
-                />
-                <button className="secondary-button" type="submit" disabled={verifying || !licenseKey}>
-                  {verifying ? "Verifying..." : "I have a license key"}
-                </button>
-                {licenseError && <div className="error">{licenseError}</div>}
-              </form>
+              {DEMO ? (
+                <button className="btn-link" type="button" onClick={openReport} disabled={verifying}>Open the full report <span>→</span></button>
+              ) : (
+                <>
+                  {BUY && <a className="btn-link" href={BUY} target="_blank" rel="noopener noreferrer">Buy full report <span>→</span></a>}
+                  <form onSubmit={openReport}>
+                    <input type="text" aria-label="License key" placeholder="Paste your license key" value={licenseKey} onChange={(e) => setLicenseKey(e.target.value)} />
+                    <button className="secondary-button" type="submit" disabled={verifying || !licenseKey.trim()}>{verifying ? "Verifying..." : "I have a license key"}</button>
+                  </form>
+                </>
+              )}
+              {licenseError && <div className="error" role="alert">{licenseError}</div>}
               </div>
             </div>
           )}
-          {unlocked && <div className="card unlocked-report"><p className="section-kicker">FULL REPORT UNLOCKED</p><h3>Rewrite suggestions</h3><ul>{result.suggestions.map((s, i) => <li key={i}>{s}</li>)}</ul></div>}
+          {full && <Report key={scored.text} report={result} text={scored.text} onAgain={scoreAgain} busy={loading} />}
+          {full && licenseError && <div className="error" role="alert">{licenseError}</div>}
         </section>
       )}
     </main>
